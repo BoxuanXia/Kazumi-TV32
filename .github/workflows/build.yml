@@ -8,6 +8,10 @@ on:
       tag:
         description: "Upstream tag (empty = latest release)"
         default: ""
+      force:
+        description: "Rebuild and replace the release even if it looks fine"
+        type: boolean
+        default: false
       fake_name:
         description: "Test only: show this version in the app; uploads an artifact, no release"
         default: ""
@@ -38,6 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_IN: ${{ inputs.tag }}
           FAKE: ${{ inputs.fake_name }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
           tag="${TAG_IN:-}"
@@ -50,7 +55,7 @@ jobs:
           [[ $sha =~ ^[0-9a-f]{40}$ ]]
           build=true
           good='[.assets[] | select(.name == "Kazumi_android_'$tag'_armeabi-v7a_tv.apk" and .state == "uploaded" and .size > 0 and ((.digest // "") | startswith("sha256:")))] | length'
-          if [ -z "${FAKE:-}" ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq "$good" 2>/dev/null || echo 0)" = 1 ]; then
+          if [ -z "${FAKE:-}" ] && [ "${FORCE:-}" != true ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq "$good" 2>/dev/null || echo 0)" = 1 ]; then
             build=false
           fi
           echo "tag=$tag sha=$sha build=$build"

@@ -39,10 +39,16 @@ index d8869ed..a9332d2 100644
        localizationsDelegates: GlobalMaterialLocalizations.delegates,
        supportedLocales: const [
 diff --git a/lib/bean/dialog/update_available_dialog.dart b/lib/bean/dialog/update_available_dialog.dart
-index 7105aff..3cdcd2e 100644
+index 7105aff..c8926a9 100644
 --- a/lib/bean/dialog/update_available_dialog.dart
 +++ b/lib/bean/dialog/update_available_dialog.dart
-@@ -33,7 +33,7 @@ class UpdateAvailableDialog extends StatefulWidget {
+@@ -1,4 +1,5 @@
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:kazumi/bean/dialog/dialog.dart';
+ import 'package:kazumi/bean/settings/settings_dropdown_tile.dart';
+ import 'package:kazumi/bean/settings/settings_list.dart';
+@@ -33,7 +34,7 @@ class UpdateAvailableDialog extends StatefulWidget {
  
  class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
    final _notesController = ScrollController();
@@ -51,7 +57,33 @@ index 7105aff..3cdcd2e 100644
    late var _type = widget.updateInfo.recommendedInstallationType;
    var _disableAutoUpdate = false;
  
-@@ -232,7 +232,7 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
+@@ -105,15 +106,17 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
+           onPressed: () => KazumiDialog.dismiss(context: context),
+           child: const Text('稍后'),
+         ),
+-        StateActionButton(
+-          onPressed: () => KazumiDialog.dismiss(
+-            context: context,
+-            popWith: (type: _type, source: _source),
++        RemoteInitialFocus(
++          child: StateActionButton(
++            onPressed: () => KazumiDialog.dismiss(
++              context: context,
++              popWith: (type: _type, source: _source),
++            ),
++            icon: downloadInApp
++                ? Icons.download_rounded
++                : Icons.open_in_new_rounded,
++            text: downloadInApp ? '更新' : '前往下载',
+           ),
+-          icon: downloadInApp
+-              ? Icons.download_rounded
+-              : Icons.open_in_new_rounded,
+-          text: downloadInApp ? '更新' : '前往下载',
+         ),
+       ],
+     );
+@@ -232,7 +235,7 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
            title: const Text('下载源'),
            value: _source,
            options: {
@@ -854,10 +886,10 @@ index aa774e7..34bcc39 100644
                              onPressed: () {
 diff --git a/lib/remote_focus.dart b/lib/remote_focus.dart
 new file mode 100644
-index 0000000..15b4416
+index 0000000..e3e4e85
 --- /dev/null
 +++ b/lib/remote_focus.dart
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,430 @@
 +import 'dart:io';
 +
 +import 'package:flutter/material.dart';
@@ -1119,7 +1151,16 @@ index 0000000..15b4416
 +  Widget build(BuildContext context) => Stack(
 +    fit: StackFit.expand,
 +    children: [
-+      widget.child,
++      // Directional mode keeps Up and Down for moving past a slider.
++      MediaQuery(
++        data: MediaQuery.of(
++          context,
++        ).copyWith(navigationMode: NavigationMode.directional),
++        child: Actions(
++          actions: {DirectionalFocusIntent: _RemoteDirectionalAction()},
++          child: widget.child,
++        ),
++      ),
 +      IgnorePointer(
 +        child: RepaintBoundary(
 +          child: CustomPaint(
@@ -1129,6 +1170,70 @@ index 0000000..15b4416
 +      ),
 +    ],
 +  );
++}
++
++/// Flutter stops at the edge of a focus scope, and a pane with its own
++/// Navigator (settings) is one. Continue into the pane next to it.
++class _RemoteDirectionalAction extends Action<DirectionalFocusIntent> {
++  @override
++  void invoke(DirectionalFocusIntent intent) {
++    final node = FocusManager.instance.primaryFocus;
++    if (node == null || node.context?.mounted != true) return;
++    if (node.focusInDirection(intent.direction)) return;
++    _neighbour(node, intent.direction)?.requestFocus();
++  }
++
++  FocusNode? _neighbour(FocusNode node, TraversalDirection direction) {
++    final from = node.rect;
++    var inner = node.enclosingScope;
++    while (inner != null) {
++      final outer = inner.enclosingScope;
++      final target = outer?.context;
++      // Above the routes there are only pages covered by this one.
++      if (outer == null ||
++          target == null ||
++          !target.mounted ||
++          ModalRoute.of(target) == null) {
++        return null;
++      }
++      FocusNode? best;
++      var bestScore = double.infinity;
++      for (final other in outer.traversalDescendants) {
++        if (other is FocusScopeNode ||
++            other.context?.mounted != true ||
++            other.ancestors.contains(inner)) {
++          continue;
++        }
++        final score = _score(from, other.rect, direction);
++        if (score != null && score < bestScore) {
++          best = other;
++          bestScore = score;
++        }
++      }
++      if (best != null) return best;
++      inner = outer;
++    }
++    return null;
++  }
++
++  /// Lower is nearer; null when [to] is not on that side.
++  double? _score(Rect from, Rect to, TraversalDirection direction) {
++    if (to.isEmpty) return null;
++    final sideways =
++        direction == TraversalDirection.left ||
++        direction == TraversalDirection.right;
++    final gap = switch (direction) {
++      TraversalDirection.left => from.left - to.right,
++      TraversalDirection.right => to.left - from.right,
++      TraversalDirection.up => from.top - to.bottom,
++      TraversalDirection.down => to.top - from.bottom,
++    };
++    if (gap < -1) return null;
++    final offset = sideways
++        ? (from.center.dy - to.center.dy).abs()
++        : (from.center.dx - to.center.dx).abs();
++    return gap + offset * 2;
++  }
 +}
 +
 +class _Ring extends CustomPainter {
@@ -1231,10 +1336,18 @@ index ea12c07..af3a549 100644
    /// 弹弹官网
    static const String dandanIndex = 'https://www.dandanplay.com/';
 diff --git a/lib/services/update/auto_updater.dart b/lib/services/update/auto_updater.dart
-index ad24a14..8e6c1c9 100644
+index ad24a14..76e1cb6 100644
 --- a/lib/services/update/auto_updater.dart
 +++ b/lib/services/update/auto_updater.dart
-@@ -77,6 +77,12 @@ Map<String, dynamic>? getUpdateAssetForType(
+@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
+ import 'package:kazumi/bean/dialog/dialog_helper.dart';
+ import 'package:kazumi/bean/dialog/update_available_dialog.dart';
+ import 'package:kazumi/request/clients/download_http_client.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:kazumi/request/config/api_endpoints.dart';
+ import 'package:kazumi/services/logging/logger.dart';
+ import 'package:kazumi/services/platform/app_exit.dart';
+@@ -77,6 +78,12 @@ Map<String, dynamic>? getUpdateAssetForType(
    try {
      final asset = assets.cast<Map<String, dynamic>>().firstWhere((asset) {
        final name = (asset['name'] as String?)?.toLowerCase() ?? '';
@@ -1247,7 +1360,7 @@ index ad24a14..8e6c1c9 100644
        return patterns.every((pattern) => name.contains(pattern));
      });
      return asset;
-@@ -102,7 +108,7 @@ List<String> getUpdateFilePatterns(InstallationType installationType) {
+@@ -102,7 +109,7 @@ List<String> getUpdateFilePatterns(InstallationType installationType) {
      case InstallationType.macosDmg:
        return ['macos', '.dmg'];
      case InstallationType.androidApk:
@@ -1256,7 +1369,7 @@ index ad24a14..8e6c1c9 100644
      case InstallationType.linuxDeb:
      case InstallationType.linuxTar:
      case InstallationType.ios:
-@@ -148,6 +154,12 @@ class AutoUpdater {
+@@ -148,6 +155,12 @@ class AutoUpdater {
  
        if (needUpdate(currentVersion, remoteVersion)) {
          final availableTypes = _detectAvailableInstallationTypes();
@@ -1269,3 +1382,26 @@ index ad24a14..8e6c1c9 100644
  
          return UpdateInfo(
            version: remoteVersion,
+@@ -447,13 +460,15 @@ class AutoUpdater {
+                 },
+                 child: const Text('打开文件夹'),
+               ),
+-            TextButton(
+-              onPressed: () {
+-                KazumiDialog.dismiss();
+-                _installUpdate(
+-                    filePath, updateInfo.recommendedInstallationType);
+-              },
+-              child: Text(isZip ? '打开压缩包' : '立即安装'),
++            RemoteInitialFocus(
++              child: TextButton(
++                onPressed: () {
++                  KazumiDialog.dismiss();
++                  _installUpdate(
++                      filePath, updateInfo.recommendedInstallationType);
++                },
++                child: Text(isZip ? '打开压缩包' : '立即安装'),
++              ),
+             ),
+           ],
+         );
