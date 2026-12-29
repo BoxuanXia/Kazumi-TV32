@@ -101,6 +101,8 @@ jobs:
           need lib/app_widget.dart "RemoteFocusOverlay("
           need lib/pages/menu/menu.dart "onKeyEvent: _railKey"
           need lib/pages/player/player_item.dart "onRemoteKey: _remoteKey"
+          need lib/pages/player/player_progress_bar.dart "onKeyEvent: _handleRemoteKey"
+          need lib/pages/player/player_item_panel.dart "focusNode: compact ? null : widget.playFocus"
           need android/app/src/main/AndroidManifest.xml "LEANBACK_LAUNCHER"
           rm -rf windows linux macos ios
       - name: Install Flutter and build tools

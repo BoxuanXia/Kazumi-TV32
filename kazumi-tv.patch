@@ -549,7 +549,7 @@ index f5d5a96..78640a8 100644
                              onMenuVisibilityChanged:
                                  _handlePlayerMenuVisibilityChanged,
 diff --git a/lib/pages/player/player_item_panel.dart b/lib/pages/player/player_item_panel.dart
-index 0d6836f..12d27e2 100644
+index 0d6836f..3e218a9 100644
 --- a/lib/pages/player/player_item_panel.dart
 +++ b/lib/pages/player/player_item_panel.dart
 @@ -50,6 +50,7 @@ class PlayerItemPanel extends StatefulWidget {
@@ -568,14 +568,24 @@ index 0d6836f..12d27e2 100644
    final PlayerPanelHold Function() acquirePlayerPanelHold;
    final ValueChanged<bool> onMenuVisibilityChanged;
    final VoidCallback handleDanmaku;
-@@ -739,6 +741,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
+@@ -739,6 +741,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                desktop: isDesktop(),
              ),
              playPause: IconButton(
-+              focusNode: widget.playFocus,
++              // One row: a focused bar would block the way to its neighbors.
++              focusNode: compact ? widget.playFocus : null,
                tooltip: playerController.playback.playing ? '暂停' : '播放',
                onPressed: () => playerController.playOrPause(),
                icon: PlayPauseIcon(
+@@ -764,6 +768,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
+                           .updateInteractiveSeek(position),
+                       onDragEnd: widget.handleProgressBarDragEnd,
+                       onSeek: playerController.seek,
++                      focusNode: compact ? null : widget.playFocus,
++                      onSelect: () => playerController.playOrPause(),
+                     )),
+             timeLabel: Observer(
+                 builder: (context) => Text(
 diff --git a/lib/pages/player/player_keyboard_shortcuts.dart b/lib/pages/player/player_keyboard_shortcuts.dart
 index bfd8d0a..de36eb1 100644
 --- a/lib/pages/player/player_keyboard_shortcuts.dart
@@ -704,6 +714,152 @@ index 2afb035..185dc48 100644
      );
    }
  }
+diff --git a/lib/pages/player/player_progress_bar.dart b/lib/pages/player/player_progress_bar.dart
+index 02d242d..e087c8b 100644
+--- a/lib/pages/player/player_progress_bar.dart
++++ b/lib/pages/player/player_progress_bar.dart
+@@ -3,6 +3,7 @@ import 'dart:math' as math;
+ 
+ import 'package:flutter/gestures.dart';
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
+ import 'package:kazumi/utils/format.dart';
+ 
+ // Metrics follow the defaults of the former audio_video_progress_bar.
+@@ -30,6 +31,8 @@ class PlayerProgressBar extends StatefulWidget {
+     required this.onDragUpdate,
+     required this.onDragEnd,
+     required this.onSeek,
++    this.focusNode,
++    this.onSelect,
+   });
+ 
+   final Duration progress;
+@@ -43,6 +46,12 @@ class PlayerProgressBar extends StatefulWidget {
+   /// Seeks from accessibility actions, outside of any drag.
+   final ValueChanged<Duration> onSeek;
+ 
++  /// Lets a TV remote focus the bar and drag it with Left and Right.
++  final FocusNode? focusNode;
++
++  /// Select on the focused bar while nothing is being dragged.
++  final VoidCallback? onSelect;
++
+   @override
+   State<PlayerProgressBar> createState() => _PlayerProgressBarState();
+ }
+@@ -52,6 +61,8 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+   double? _dragFraction;
+   bool _mouseDrag = false;
+   double? _hoverFraction;
++  Timer? _remoteCommit;
++  bool _focused = false;
+ 
+   bool get _seekable => widget.total > Duration.zero;
+ 
+@@ -70,6 +81,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+ 
+   @override
+   void dispose() {
++    _remoteCommit?.cancel();
+     // The recognizer goes away without reporting an end, and disposal runs
+     // inside a frame, so the drag is closed right after it.
+     if (_dragFraction != null) {
+@@ -103,6 +115,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+ 
+   void _handleDragStart(DragStartDetails details, _Track track) {
+     if (!_seekable || track.isEmpty) return;
++    _remoteCommit?.cancel();
+     final fraction = track.fractionAt(details.localPosition.dx);
+     setState(() {
+       _dragFraction = fraction;
+@@ -128,6 +141,54 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+     widget.onDragEnd(cancelled || !_seekable);
+   }
+ 
++  KeyEventResult _handleRemoteKey(FocusNode node, KeyEvent event) {
++    final key = event.logicalKey;
++    if (event is KeyUpEvent) return KeyEventResult.ignored;
++    if (key == LogicalKeyboardKey.select) {
++      if (_dragFraction != null) {
++        _commitRemoteDrag();
++      } else if (event is KeyDownEvent) {
++        widget.onSelect?.call();
++      }
++      return KeyEventResult.handled;
++    }
++    final forward = key == LogicalKeyboardKey.arrowRight;
++    if (!forward && key != LogicalKeyboardKey.arrowLeft) {
++      return KeyEventResult.ignored;
++    }
++    if (!_seekable) return KeyEventResult.handled;
++    // A press moves ten seconds. Holding crosses any video in about the same time.
++    final step = event is KeyRepeatEvent
++        ? 0.005
++        : 10000 / widget.total.inMilliseconds;
++    final starting = _dragFraction == null;
++    final from = _dragFraction ?? _fractionOf(widget.progress);
++    final fraction = (from + (forward ? step : -step)).clamp(0.0, 1.0);
++    setState(() {
++      _dragFraction = fraction;
++      _mouseDrag = true; // Show the time above the thumb.
++      _hoverFraction = null;
++    });
++    _syncPreview();
++    if (starting) widget.onDragStart();
++    widget.onDragUpdate(_timeAt(fraction));
++    _remoteCommit?.cancel();
++    _remoteCommit = Timer(const Duration(milliseconds: 900), _commitRemoteDrag);
++    return KeyEventResult.handled;
++  }
++
++  void _commitRemoteDrag() {
++    _remoteCommit?.cancel();
++    _remoteCommit = null;
++    _handleDragEnd(cancelled: false);
++  }
++
++  void _handleFocusChange(bool focused) {
++    // Moving to another control keeps the chosen position.
++    if (!focused && _remoteCommit != null) _commitRemoteDrag();
++    if (mounted) setState(() => _focused = focused);
++  }
++
+   static String _percent(double fraction) =>
+       '${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+ 
+@@ -146,7 +207,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+     final current = dragFraction ?? _fractionOf(widget.progress);
+     final position =
+         dragFraction == null ? widget.progress : _timeAt(dragFraction);
+-    return LayoutBuilder(builder: (context, constraints) {
++    final bar = LayoutBuilder(builder: (context, constraints) {
+       final track = _Track(width: constraints.maxWidth, inset: inset);
+       return OverlayPortal.overlayChildLayoutBuilder(
+         controller: _preview,
+@@ -191,7 +252,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+                       inset: inset,
+                       current: current,
+                       buffered: _fractionOf(widget.buffered),
+-                      dragging: dragFraction != null,
++                      dragging: dragFraction != null || _focused,
+                       color: color,
+                       textScaler: textScaler,
+                       labels: labelSize == null
+@@ -209,6 +270,13 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+         ),
+       );
+     });
++    if (widget.focusNode == null) return bar;
++    return Focus(
++      focusNode: widget.focusNode,
++      onKeyEvent: _handleRemoteKey,
++      onFocusChange: _handleFocusChange,
++      child: bar,
++    );
+   }
+ 
+   Widget _buildPreview(
 diff --git a/lib/pages/popular/popular_page.dart b/lib/pages/popular/popular_page.dart
 index 0a52e69..919a950 100644
 --- a/lib/pages/popular/popular_page.dart
