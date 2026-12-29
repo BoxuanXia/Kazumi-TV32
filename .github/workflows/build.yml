@@ -147,7 +147,9 @@ jobs:
           set -euo pipefail
           umask 077
           in="$RUNNER_TEMP/in/unsigned.apk"
-          [ "$(find "$RUNNER_TEMP/in" -mindepth 1 | wc -l)" = 1 ] && [ -f "$in" ] && [ ! -L "$in" ]
+          if [ "$(find "$RUNNER_TEMP/in" -mindepth 1 | wc -l)" != 1 ] || [ ! -f "$in" ] || [ -L "$in" ]; then
+            echo "::error::the build handed over something other than one APK"; exit 1
+          fi
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           trap 'rm -f "$RUNNER_TEMP/ks"' EXIT
           base64 -d <<<"$KEYSTORE_B64" > "$RUNNER_TEMP/ks"
@@ -157,7 +159,7 @@ jobs:
           rm -f out/*.idsig
           same() { [ "$2" = "$3" ] || { echo "::error::$1 is '$2', expected '$3'"; exit 1; }; }
           "$bt/apksigner" verify --print-certs "$out" > "$RUNNER_TEMP/certs"
-          same signer "$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs")" "$(cat signer.sha256)"
+          same signer "$(sed -nE 's/^.*[Ss]igner.*certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/certs" | sort -u)" "$(cat signer.sha256)"
           "$bt/aapt2" dump badging "$out" > "$RUNNER_TEMP/badging"
           field() { sed -nE "s/^package:.* $1='([^']*)'.*/\1/p" "$RUNNER_TEMP/badging"; }
           same package "$(sed -nE "s/^package: name='([^']*)'.*/\1/p" "$RUNNER_TEMP/badging")" com.predidit.kazumi
