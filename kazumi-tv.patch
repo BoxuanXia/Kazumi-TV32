@@ -907,7 +907,7 @@ index 2afb035..185dc48 100644
    }
  }
 diff --git a/lib/pages/player/player_progress_bar.dart b/lib/pages/player/player_progress_bar.dart
-index 02d242d..aa0b1b4 100644
+index 02d242d..fe1970d 100644
 --- a/lib/pages/player/player_progress_bar.dart
 +++ b/lib/pages/player/player_progress_bar.dart
 @@ -3,6 +3,7 @@ import 'dart:math' as math;
@@ -948,11 +948,13 @@ index 02d242d..aa0b1b4 100644
    @override
    State<PlayerProgressBar> createState() => _PlayerProgressBarState();
  }
-@@ -52,6 +62,12 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -52,6 +62,14 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
    double? _dragFraction;
    bool _mouseDrag = false;
    double? _hoverFraction;
 +  Timer? _remoteCommit;
++  // Event timestamps do not advance while a key repeats on Fire OS.
++  final _clock = Stopwatch()..start();
 +  Duration _holdStart = Duration.zero;
 +  Duration _lastKey = Duration.zero;
 +  bool _focused = false;
@@ -961,7 +963,7 @@ index 02d242d..aa0b1b4 100644
  
    bool get _seekable => widget.total > Duration.zero;
  
-@@ -70,6 +86,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -70,6 +88,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
  
    @override
    void dispose() {
@@ -969,7 +971,7 @@ index 02d242d..aa0b1b4 100644
      // The recognizer goes away without reporting an end, and disposal runs
      // inside a frame, so the drag is closed right after it.
      if (_dragFraction != null) {
-@@ -103,6 +120,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -103,6 +122,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
  
    void _handleDragStart(DragStartDetails details, _Track track) {
      if (!_seekable || track.isEmpty) return;
@@ -977,7 +979,7 @@ index 02d242d..aa0b1b4 100644
      final fraction = track.fractionAt(details.localPosition.dx);
      setState(() {
        _dragFraction = fraction;
-@@ -128,25 +146,97 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -128,25 +148,97 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
      widget.onDragEnd(cancelled || !_seekable);
    }
  
@@ -1017,7 +1019,7 @@ index 02d242d..aa0b1b4 100644
 +  /// Milliseconds to move. A press moves ten seconds. Holding starts slowly and
 +  /// speeds up, by time held, so the remote's repeat rate does not matter.
 +  double _remoteStep(KeyEvent event) {
-+    final now = event.timeStamp;
++    final now = _clock.elapsed;
 +    final gap = now - _lastKey;
 +    _lastKey = now;
 +    if (event is! KeyRepeatEvent) {
@@ -1025,7 +1027,7 @@ index 02d242d..aa0b1b4 100644
 +      return 10000;
 +    }
 +    // The press that opened the controls was not seen here.
-+    if (gap.isNegative || gap > const Duration(seconds: 1)) _holdStart = now;
++    if (gap > const Duration(seconds: 1)) _holdStart = now;
 +    final held = (now - _holdStart).inMilliseconds;
 +    final total = widget.total.inMilliseconds / 1000;
 +    // Seconds of video per second held.
@@ -1034,7 +1036,7 @@ index 02d242d..aa0b1b4 100644
 +        : held < 3400
 +            ? math.max(90.0, total / 16)
 +            : math.max(180.0, total / 8);
-+    return speed * gap.inMilliseconds.clamp(0, 150);
++    return speed * gap.inMilliseconds.clamp(0, 250);
 +  }
 +
 +  void _commitRemoteDrag() {
@@ -1079,7 +1081,7 @@ index 02d242d..aa0b1b4 100644
        final track = _Track(width: constraints.maxWidth, inset: inset);
        return OverlayPortal.overlayChildLayoutBuilder(
          controller: _preview,
-@@ -192,6 +282,8 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -192,6 +284,8 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
                        current: current,
                        buffered: _fractionOf(widget.buffered),
                        dragging: dragFraction != null,
@@ -1088,7 +1090,7 @@ index 02d242d..aa0b1b4 100644
                        color: color,
                        textScaler: textScaler,
                        labels: labelSize == null
-@@ -209,6 +301,13 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -209,6 +303,13 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
          ),
        );
      });
@@ -1102,7 +1104,7 @@ index 02d242d..aa0b1b4 100644
    }
  
    Widget _buildPreview(
-@@ -218,8 +317,10 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -218,8 +319,10 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
        return const SizedBox.shrink();
      }
      final text = durationToString(_timeAt(fraction));
@@ -1115,7 +1117,7 @@ index 02d242d..aa0b1b4 100644
      final height = textSize.height + 12;
      Offset toOverlay(double x) =>
          MatrixUtils.transformPoint(info.childPaintTransform, Offset(x, 0));
-@@ -228,7 +329,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -228,7 +331,7 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
      final maxLeft = math.max(minLeft, toOverlay(track.width).dx - width);
      return Positioned(
        left: (anchor.dx - width / 2).clamp(minLeft, maxLeft),
@@ -1124,7 +1126,7 @@ index 02d242d..aa0b1b4 100644
        child: IgnorePointer(
          child: ExcludeSemantics(
            child: Container(
-@@ -236,10 +337,14 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -236,10 +339,14 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
              height: height,
              alignment: Alignment.center,
              decoration: BoxDecoration(
@@ -1142,7 +1144,7 @@ index 02d242d..aa0b1b4 100644
            ),
          ),
        ),
-@@ -247,14 +352,17 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
+@@ -247,14 +354,17 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
    }
  }
  
@@ -1164,7 +1166,7 @@ index 02d242d..aa0b1b4 100644
    final size = painter.size;
    painter.dispose();
    return size;
-@@ -307,6 +415,8 @@ class _ProgressPainter extends CustomPainter {
+@@ -307,6 +417,8 @@ class _ProgressPainter extends CustomPainter {
      required this.current,
      required this.buffered,
      required this.dragging,
@@ -1173,7 +1175,7 @@ index 02d242d..aa0b1b4 100644
      required this.color,
      required this.textScaler,
      required this.labels,
-@@ -316,6 +426,8 @@ class _ProgressPainter extends CustomPainter {
+@@ -316,6 +428,8 @@ class _ProgressPainter extends CustomPainter {
    final double current;
    final double buffered;
    final bool dragging;
@@ -1182,7 +1184,7 @@ index 02d242d..aa0b1b4 100644
    final Color color;
    final TextScaler textScaler;
    final ({String position, String total})? labels;
-@@ -327,7 +439,11 @@ class _ProgressPainter extends CustomPainter {
+@@ -327,7 +441,11 @@ class _ProgressPainter extends CustomPainter {
      if (!track.isEmpty) {
        final bar = Paint()
          ..strokeCap = StrokeCap.round
@@ -1195,7 +1197,7 @@ index 02d242d..aa0b1b4 100644
        void drawBar(double fraction, Color barColor) => canvas.drawLine(
            Offset(track.start, centerY),
            Offset(track.xAt(fraction), centerY),
-@@ -337,11 +453,22 @@ class _ProgressPainter extends CustomPainter {
+@@ -337,11 +455,22 @@ class _ProgressPainter extends CustomPainter {
        drawBar(buffered, faded);
        drawBar(current, color);
        final thumb = Offset(track.xAt(current), centerY);
@@ -1220,7 +1222,7 @@ index 02d242d..aa0b1b4 100644
      }
      final labels = this.labels;
      if (labels != null) {
-@@ -352,7 +479,8 @@ class _ProgressPainter extends CustomPainter {
+@@ -352,7 +481,8 @@ class _ProgressPainter extends CustomPainter {
  
    void _paintLabel(Canvas canvas, String text, double x, double centerY,
        {bool alignEnd = false}) {
@@ -1230,7 +1232,7 @@ index 02d242d..aa0b1b4 100644
      painter.paint(canvas,
          Offset(alignEnd ? x - painter.width : x, centerY - painter.height / 2));
      painter.dispose();
-@@ -364,6 +492,8 @@ class _ProgressPainter extends CustomPainter {
+@@ -364,6 +494,8 @@ class _ProgressPainter extends CustomPainter {
        oldDelegate.current != current ||
        oldDelegate.buffered != buffered ||
        oldDelegate.dragging != dragging ||
