@@ -61,7 +61,7 @@ index 7105aff..3cdcd2e 100644
            },
            onChanged: (source) => setState(() => _source = source),
 diff --git a/lib/bean/widget/kazumi_menu.dart b/lib/bean/widget/kazumi_menu.dart
-index 4d00cba..fd68f92 100644
+index 4d00cba..20188fb 100644
 --- a/lib/bean/widget/kazumi_menu.dart
 +++ b/lib/bean/widget/kazumi_menu.dart
 @@ -1,4 +1,5 @@
@@ -91,7 +91,7 @@ index 4d00cba..fd68f92 100644
    final KazumiMenuBuilder builder;
    final List<Widget> menuChildren;
    final MenuController? controller;
-@@ -36,8 +40,65 @@ class KazumiMenuButton extends StatelessWidget {
+@@ -36,8 +40,71 @@ class KazumiMenuButton extends StatelessWidget {
    final VoidCallback? onClose;
    final MenuStyle? style;
  
@@ -133,9 +133,15 @@ index 4d00cba..fd68f92 100644
 +    final items = widget.menuChildren;
 +    if (!widget.manageRemoteFocus || items.isEmpty) return items;
 +    final selected = items.indexWhere(
-+      (item) => item is KazumiMenuItem && item.selected == true,
++      (item) =>
++          item is KazumiMenuItem &&
++          item.selected == true &&
++          item.onPressed != null,
 +    );
-+    final target = selected < 0 ? 0 : selected;
++    final enabled = items.indexWhere(
++      (item) => item is! KazumiMenuItem || item.onPressed != null,
++    );
++    final target = selected >= 0 ? selected : (enabled < 0 ? 0 : enabled);
 +    return [
 +      for (var i = 0; i < items.length; i++)
 +        if (i == target)
@@ -157,7 +163,7 @@ index 4d00cba..fd68f92 100644
      return MenuButtonTheme(
        data: MenuButtonThemeData(
          // Submenu entries must use the same inset as ordinary menu items.
-@@ -48,8 +109,8 @@ class KazumiMenuButton extends StatelessWidget {
+@@ -48,8 +115,8 @@ class KazumiMenuButton extends StatelessWidget {
          consumeOutsideTap: true,
          crossAxisUnconstrained: crossAxisUnconstrained,
          animated: animated && !MediaQuery.disableAnimationsOf(context),
@@ -239,7 +245,7 @@ index 360d007..018f246 100644
          if (group.results.length > 1) ...[
            const SizedBox(height: splitListRowGap),
 diff --git a/lib/pages/menu/menu.dart b/lib/pages/menu/menu.dart
-index 4a4e918..8c12168 100644
+index 4a4e918..fba1a45 100644
 --- a/lib/pages/menu/menu.dart
 +++ b/lib/pages/menu/menu.dart
 @@ -1,4 +1,5 @@
@@ -248,15 +254,18 @@ index 4a4e918..8c12168 100644
  import 'package:flutter_modular/flutter_modular.dart';
  import 'package:flutter/services.dart';
  import 'package:kazumi/bean/dialog/dialog_helper.dart';
-@@ -73,6 +74,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+@@ -73,6 +74,10 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
    }
  
    void _handleSystemBack(BuildContext context) {
-+    if (RemotePanelBack.closeTop()) return;
++    if (RemotePanelBack.closeTop()) {
++      _lastExitPromptAt = null;
++      return;
++    }
      if (_outletKey.currentState?.maybePop() ?? false) {
        _lastExitPromptAt = null;
        return;
-@@ -174,12 +176,61 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+@@ -174,12 +179,61 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
      );
    }
  
@@ -319,7 +328,7 @@ index 4a4e918..8c12168 100644
        backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
        body: Row(
          children: [
-@@ -224,6 +275,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+@@ -224,6 +278,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
          ],
        ),
      );
@@ -366,7 +375,7 @@ index 73e7845..7ae9af9 100644
          padding: const EdgeInsets.symmetric(vertical: 12),
          child: stacked
 diff --git a/lib/pages/player/player_item.dart b/lib/pages/player/player_item.dart
-index f5d5a96..86e323c 100644
+index f5d5a96..78640a8 100644
 --- a/lib/pages/player/player_item.dart
 +++ b/lib/pages/player/player_item.dart
 @@ -1,5 +1,6 @@
@@ -455,8 +464,18 @@ index f5d5a96..86e323c 100644
      if (restartHideTimer && _canHidePlayerPanel) {
        _startHideTimer();
      }
-@@ -928,6 +987,10 @@ class _PlayerItemState extends State<PlayerItem>
+@@ -926,8 +985,20 @@ class _PlayerItemState extends State<PlayerItem>
+ 
+   void hideVideoController() {
      if (!_canHidePlayerPanel) {
++      // Back was used up but the controls stay: arm it again.
++      if (remoteActive && playerController.panel.showVideoController) {
++        WidgetsBinding.instance.addPostFrameCallback((_) {
++          if (mounted && playerController.panel.showVideoController) {
++            _controlsBack.open(context, hideVideoController);
++          }
++        });
++      }
        return;
      }
 +    _controlsBack.close();
@@ -466,7 +485,7 @@ index f5d5a96..86e323c 100644
      _panelVisibilityController.reverse();
      _cancelHideTimer();
      playerController.panel.showVideoController = false;
-@@ -1293,11 +1356,14 @@ class _PlayerItemState extends State<PlayerItem>
+@@ -1293,11 +1364,14 @@ class _PlayerItemState extends State<PlayerItem>
          playerController.playback.positionStream.listen(_emitDanmakusPlayedTo);
      windowManager.addListener(this);
      showVideoController();
@@ -481,7 +500,7 @@ index f5d5a96..86e323c 100644
      _fullscreenListener();
      _playerSizeListener();
      WidgetsBinding.instance.removeObserver(this);
-@@ -1361,6 +1427,7 @@ class _PlayerItemState extends State<PlayerItem>
+@@ -1361,6 +1435,7 @@ class _PlayerItemState extends State<PlayerItem>
                      PlayerKeyboardShortcuts(
                        focusScopeNode: widget.keyboardFocus,
                        actions: keyboardActions,
@@ -489,7 +508,7 @@ index f5d5a96..86e323c 100644
                        longPressActions: keyboardLongPressActions,
                        isBlocked: () => _openPlayerMenuCount > 0,
                      ),
-@@ -1485,6 +1552,7 @@ class _PlayerItemState extends State<PlayerItem>
+@@ -1485,6 +1560,7 @@ class _PlayerItemState extends State<PlayerItem>
                              panelVisibilityController:
                                  _panelVisibilityController,
                              keyboardFocus: widget.keyboardFocus,
@@ -835,10 +854,10 @@ index aa774e7..34bcc39 100644
                              onPressed: () {
 diff --git a/lib/remote_focus.dart b/lib/remote_focus.dart
 new file mode 100644
-index 0000000..a8a1d5a
+index 0000000..15b4416
 --- /dev/null
 +++ b/lib/remote_focus.dart
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,357 @@
 +import 'dart:io';
 +
 +import 'package:flutter/material.dart';
@@ -1079,7 +1098,12 @@ index 0000000..a8a1d5a
 +    if (node is FocusScopeNode) {
 +      if (_prefer(node)) return KeyEventResult.handled;
 +    } else if (_editing) {
-+      if (!node.focusInDirection(direction ?? TraversalDirection.down)) {
++      if (select) {
++        // The TV keyboard was closed but the field kept focus: bring it back.
++        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
++        return KeyEventResult.handled;
++      }
++      if (!node.focusInDirection(direction!)) {
 +        node.unfocus();
 +      }
 +      return KeyEventResult.handled;
@@ -1150,15 +1174,19 @@ index 0000000..a8a1d5a
 +/// Keep system Back in sync with transient panels on the current route.
 +class RemotePanelBack {
 +  LocalHistoryEntry? _entry;
++  ModalRoute<Object?>? _route;
 +
 +  /// Open panels, newest last. The home shell handles Back itself and would
 +  /// otherwise ask to quit while a menu is open.
 +  static final _open = <RemotePanelBack>[];
 +
 +  static bool closeTop() {
-+    if (_open.isEmpty) return false;
-+    _open.last._entry?.remove();
-+    return true;
++    for (final panel in _open.reversed) {
++      if (panel._route?.isCurrent != true) continue;
++      panel._entry?.remove();
++      return true;
++    }
++    return false;
 +  }
 +
 +  void open(BuildContext context, VoidCallback dismiss) {
@@ -1175,6 +1203,7 @@ index 0000000..a8a1d5a
 +      },
 +    );
 +    _entry = entry;
++    _route = route;
 +    _open.add(this);
 +    route.addLocalHistoryEntry(entry);
 +  }
@@ -1201,3 +1230,42 @@ index ea12c07..af3a549 100644
  
    /// 弹弹官网
    static const String dandanIndex = 'https://www.dandanplay.com/';
+diff --git a/lib/services/update/auto_updater.dart b/lib/services/update/auto_updater.dart
+index ad24a14..8e6c1c9 100644
+--- a/lib/services/update/auto_updater.dart
++++ b/lib/services/update/auto_updater.dart
+@@ -77,6 +77,12 @@ Map<String, dynamic>? getUpdateAssetForType(
+   try {
+     final asset = assets.cast<Map<String, dynamic>>().firstWhere((asset) {
+       final name = (asset['name'] as String?)?.toLowerCase() ?? '';
++      if (type == InstallationType.androidApk &&
++          (!name.endsWith('.apk') ||
++              !RegExp(r'^[a-fA-F0-9]{64}$')
++                  .hasMatch(getUpdateFileHashFromAsset(asset)))) {
++        return false;
++      }
+       return patterns.every((pattern) => name.contains(pattern));
+     });
+     return asset;
+@@ -102,7 +108,7 @@ List<String> getUpdateFilePatterns(InstallationType installationType) {
+     case InstallationType.macosDmg:
+       return ['macos', '.dmg'];
+     case InstallationType.androidApk:
+-      return ['android', '.apk'];
++      return ['android', 'armeabi-v7a', '.apk'];
+     case InstallationType.linuxDeb:
+     case InstallationType.linuxTar:
+     case InstallationType.ios:
+@@ -148,6 +154,12 @@ class AutoUpdater {
+ 
+       if (needUpdate(currentVersion, remoteVersion)) {
+         final availableTypes = _detectAvailableInstallationTypes();
++        if (Platform.isAndroid &&
++            getUpdateAssetForType(
++                    data['assets'] ?? [], InstallationType.androidApk) ==
++                null) {
++          throw Exception('Release $remoteVersion has no usable TV package');
++        }
+ 
+         return UpdateInfo(
+           version: remoteVersion,
