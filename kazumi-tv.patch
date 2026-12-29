@@ -1,0 +1,1203 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 0594af4..e4a242e 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -1,4 +1,6 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
++    <uses-feature android:name="android.software.leanback" android:required="false"/>
+     <application
+         android:label="Kazumi"
+         android:name="${applicationName}"
+@@ -36,6 +38,7 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN"/>
+                 <category android:name="android.intent.category.LAUNCHER"/>
++                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+             </intent-filter>
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW"/>
+diff --git a/lib/app_widget.dart b/lib/app_widget.dart
+index d8869ed..a9332d2 100644
+--- a/lib/app_widget.dart
++++ b/lib/app_widget.dart
+@@ -1,5 +1,6 @@
+ import 'dart:io';
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_localizations/flutter_localizations.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:flutter_displaymode/flutter_displaymode.dart';
+@@ -187,6 +188,9 @@ class _AppWidgetState extends State<AppWidget>
+     final ThemeProvider themeProvider = context.watch<ThemeProvider>();
+ 
+     return MaterialApp.router(
++      builder: Platform.isAndroid
++          ? (context, child) => RemoteFocusOverlay(child: child!)
++          : null,
+       title: "Kazumi",
+       localizationsDelegates: GlobalMaterialLocalizations.delegates,
+       supportedLocales: const [
+diff --git a/lib/bean/dialog/update_available_dialog.dart b/lib/bean/dialog/update_available_dialog.dart
+index 7105aff..3cdcd2e 100644
+--- a/lib/bean/dialog/update_available_dialog.dart
++++ b/lib/bean/dialog/update_available_dialog.dart
+@@ -33,7 +33,7 @@ class UpdateAvailableDialog extends StatefulWidget {
+ 
+ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
+   final _notesController = ScrollController();
+-  var _source = UpdateDownloadSource.mirror;
++  var _source = UpdateDownloadSource.github;
+   late var _type = widget.updateInfo.recommendedInstallationType;
+   var _disableAutoUpdate = false;
+ 
+@@ -232,7 +232,7 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
+           title: const Text('下载源'),
+           value: _source,
+           options: {
+-            for (final source in UpdateDownloadSource.values)
++            for (final source in const [UpdateDownloadSource.github])
+               source: source.label,
+           },
+           onChanged: (source) => setState(() => _source = source),
+diff --git a/lib/bean/widget/kazumi_menu.dart b/lib/bean/widget/kazumi_menu.dart
+index 4d00cba..fd68f92 100644
+--- a/lib/bean/widget/kazumi_menu.dart
++++ b/lib/bean/widget/kazumi_menu.dart
+@@ -1,4 +1,5 @@
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ 
+ typedef KazumiMenuBuilder =
+     Widget Function(BuildContext context, VoidCallback? toggle);
+@@ -10,7 +11,7 @@ const _menuItemStyle = ButtonStyle(
+   visualDensity: VisualDensity.standard,
+ );
+ 
+-class KazumiMenuButton extends StatelessWidget {
++class KazumiMenuButton extends StatefulWidget {
+   const KazumiMenuButton({
+     super.key,
+     required this.builder,
+@@ -22,8 +23,11 @@ class KazumiMenuButton extends StatelessWidget {
+     this.onOpen,
+     this.onClose,
+     this.style,
++    this.manageRemoteFocus = true,
+   });
+ 
++  /// False when the caller moves TV remote focus itself (the player).
++  final bool manageRemoteFocus;
+   final KazumiMenuBuilder builder;
+   final List<Widget> menuChildren;
+   final MenuController? controller;
+@@ -36,8 +40,65 @@ class KazumiMenuButton extends StatelessWidget {
+   final VoidCallback? onClose;
+   final MenuStyle? style;
+ 
++  @override
++  State<KazumiMenuButton> createState() => _KazumiMenuButtonState();
++}
++
++class _KazumiMenuButtonState extends State<KazumiMenuButton> {
++  late final _own = MenuController();
++  final _back = RemotePanelBack();
++  FocusNode? _opener;
++
++  void _handleOpen() {
++    if (widget.manageRemoteFocus && remoteActive) {
++      _opener = FocusManager.instance.primaryFocus;
++      _back.open(context, (widget.controller ?? _own).close);
++    }
++    widget.onOpen?.call();
++  }
++
++  @override
++  void dispose() {
++    _back.close();
++    super.dispose();
++  }
++
++  void _handleClose() {
++    _back.close();
++    final opener = _opener;
++    _opener = null;
++    if (remoteActive && opener != null && opener.parent != null) {
++      opener.requestFocus();
++    }
++    widget.onClose?.call();
++  }
++
++  /// A menu opens with focus still on its button; move it to the current item.
++  List<Widget> get _items {
++    final items = widget.menuChildren;
++    if (!widget.manageRemoteFocus || items.isEmpty) return items;
++    final selected = items.indexWhere(
++      (item) => item is KazumiMenuItem && item.selected == true,
++    );
++    final target = selected < 0 ? 0 : selected;
++    return [
++      for (var i = 0; i < items.length; i++)
++        if (i == target)
++          RemoteMenuEntry(opener: () => _opener, child: items[i])
++        else
++          items[i],
++    ];
++  }
++
+   @override
+   Widget build(BuildContext context) {
++    final controller = widget.controller ?? _own;
++    final crossAxisUnconstrained = widget.crossAxisUnconstrained;
++    final animated = widget.animated;
++    final style = widget.style;
++    final menuChildren = _items;
++    final enabled = widget.enabled;
++    final builder = widget.builder;
+     return MenuButtonTheme(
+       data: MenuButtonThemeData(
+         // Submenu entries must use the same inset as ordinary menu items.
+@@ -48,8 +109,8 @@ class KazumiMenuButton extends StatelessWidget {
+         consumeOutsideTap: true,
+         crossAxisUnconstrained: crossAxisUnconstrained,
+         animated: animated && !MediaQuery.disableAnimationsOf(context),
+-        onOpen: onOpen,
+-        onClose: onClose,
++        onOpen: _handleOpen,
++        onClose: _handleClose,
+         style: style,
+         menuChildren: menuChildren,
+         builder: (context, controller, _) => builder(
+diff --git a/lib/pages/info/info_page.dart b/lib/pages/info/info_page.dart
+index 95846f1..08c03cd 100644
+--- a/lib/pages/info/info_page.dart
++++ b/lib/pages/info/info_page.dart
+@@ -3,6 +3,7 @@ import 'dart:io';
+ import 'dart:ui';
+ 
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_mobx/flutter_mobx.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:window_manager/window_manager.dart';
+@@ -485,11 +486,13 @@ class _InfoPageState extends State<InfoPage>
+           );
+         }),
+       ),
+-      floatingActionButton: FloatingActionButton.extended(
+-        tooltip: '开始观看',
+-        onPressed: _startWatching,
+-        label: const Text('开始观看'),
+-        icon: const Icon(Icons.play_arrow_rounded),
++      floatingActionButton: RemoteInitialFocus(
++        child: FloatingActionButton.extended(
++          tooltip: '开始观看',
++          onPressed: _startWatching,
++          label: const Text('开始观看'),
++          icon: const Icon(Icons.play_arrow_rounded),
++        ),
+       ),
+     );
+   }
+diff --git a/lib/pages/info/source_sheet.dart b/lib/pages/info/source_sheet.dart
+index d62f4d9..eae8470 100644
+--- a/lib/pages/info/source_sheet.dart
++++ b/lib/pages/info/source_sheet.dart
+@@ -4,6 +4,7 @@ import 'dart:typed_data';
+ import 'dart:ui' as ui;
+ 
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_mobx/flutter_mobx.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:kazumi/bean/dialog/destructive_confirm_dialog.dart';
+diff --git a/lib/pages/info/source_sheet_view.dart b/lib/pages/info/source_sheet_view.dart
+index 360d007..018f246 100644
+--- a/lib/pages/info/source_sheet_view.dart
++++ b/lib/pages/info/source_sheet_view.dart
+@@ -159,7 +159,9 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
+                         return Padding(
+                           key: ValueKey(group.name),
+                           padding: const EdgeInsets.only(bottom: 12),
+-                          child: _buildSourceGroup(group),
++                          child: index == 0 && widget.firstResultSource == null
++                              ? RemoteInitialFocus(child: _buildSourceGroup(group))
++                              : _buildSourceGroup(group),
+                         );
+                       },
+                     ),
+@@ -307,7 +309,10 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
+       children: [
+         for (var index = 0; index < visibleCount; index++) ...[
+           if (index > 0) const SizedBox(height: splitListRowGap),
+-          _buildResult(group, index),
++          if (index == 0 && group.name == widget.firstResultSource)
++            RemoteInitialFocus(child: _buildResult(group, index))
++          else
++            _buildResult(group, index),
+         ],
+         if (group.results.length > 1) ...[
+           const SizedBox(height: splitListRowGap),
+diff --git a/lib/pages/menu/menu.dart b/lib/pages/menu/menu.dart
+index 4a4e918..8c12168 100644
+--- a/lib/pages/menu/menu.dart
++++ b/lib/pages/menu/menu.dart
+@@ -1,4 +1,5 @@
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:flutter/services.dart';
+ import 'package:kazumi/bean/dialog/dialog_helper.dart';
+@@ -73,6 +74,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+   }
+ 
+   void _handleSystemBack(BuildContext context) {
++    if (RemotePanelBack.closeTop()) return;
+     if (_outletKey.currentState?.maybePop() ?? false) {
+       _lastExitPromptAt = null;
+       return;
+@@ -174,12 +176,61 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+     );
+   }
+ 
++  FocusNode? _lastContent;
++
++  // The outlet's nested Navigator owns a separate traversal scope.
++  KeyEventResult _railKey(FocusNode shell, KeyEvent event) {
++    final current = FocusManager.instance.primaryFocus;
++    if (!remoteActive ||
++        event is KeyUpEvent ||
++        current == null ||
++        current is FocusScopeNode ||
++        _isCovered) {
++      return KeyEventResult.ignored;
++    }
++    bool inRail(FocusNode n) =>
++        n.context?.findAncestorWidgetOfExactType<NavigationRail>() != null;
++    final rail = inRail(current);
++    if (event.logicalKey !=
++        (rail ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft)) {
++      return KeyEventResult.ignored;
++    }
++    final from = current.rect;
++    final candidates = <FocusNode>[];
++    for (final node in shell.traversalDescendants) {
++      if (node is FocusScopeNode || node.context?.mounted != true) continue;
++      final rect = node.rect;
++      if (rect.isEmpty ||
++          !rect.overlaps(Offset.zero & MediaQuery.sizeOf(context))) {
++        continue;
++      }
++      if (inRail(node) != rail) {
++        candidates.add(node);
++      } else if (!rail &&
++          rect.right <= from.left &&
++          rect.top < from.bottom &&
++          rect.bottom > from.top) {
++        return KeyEventResult.ignored;
++      }
++    }
++    if (candidates.isEmpty) return KeyEventResult.ignored;
++    if (!rail) _lastContent = current;
++    double distance(FocusNode n) =>
++        (n.rect.center.dy - from.center.dy).abs() + (rail ? n.rect.left : 0);
++    candidates.sort((a, b) => distance(a).compareTo(distance(b)));
++    final next = rail && candidates.contains(_lastContent)
++        ? _lastContent!
++        : candidates.first;
++    next.requestFocus();
++    return KeyEventResult.handled;
++  }
++
+   Widget _sideMenu(BuildContext context, int selectedIndex) {
+     const borderRadius = BorderRadius.only(
+       topLeft: _PaneAppBarShape.radius,
+       bottomLeft: _PaneAppBarShape.radius,
+     );
+-    return Scaffold(
++    final scaffold = Scaffold(
+       backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+       body: Row(
+         children: [
+@@ -224,6 +275,7 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
+         ],
+       ),
+     );
++    return Focus(canRequestFocus: false, onKeyEvent: _railKey, child: scaffold);
+   }
+ }
+ 
+diff --git a/lib/pages/onboarding/onboarding_page.dart b/lib/pages/onboarding/onboarding_page.dart
+index 73e7845..7ae9af9 100644
+--- a/lib/pages/onboarding/onboarding_page.dart
++++ b/lib/pages/onboarding/onboarding_page.dart
+@@ -2,6 +2,7 @@ import 'dart:async';
+ import 'dart:io';
+ 
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ 
+ import 'package:kazumi/bean/appbar/sys_app_bar.dart';
+@@ -104,7 +105,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
+   }
+ 
+   Future<void> _goToPage(int index) async {
+-    FocusManager.instance.primaryFocus?.unfocus();
++    if (!remoteActive) FocusManager.instance.primaryFocus?.unfocus();
+     if (MediaQuery.disableAnimationsOf(context)) {
+       _pageController.jumpToPage(index);
+     } else {
+@@ -148,7 +149,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
+             _currentIndex == 0 ? AppExit.quit : () => _navigate(forward: false),
+         child: Text(_currentIndex == 0 ? '退出' : '上一步'),
+       );
+-      final primary = FilledButton.icon(
++      final button = FilledButton.icon(
+         style: FilledButton.styleFrom(
+           minimumSize: const Size(176, 56),
+           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+@@ -161,6 +162,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
+             _isLastStep ? Icons.check_rounded : Icons.arrow_forward_rounded),
+         label: Text(_primaryLabel),
+       );
++      final primary = RemoteInitialFocus(child: button);
+       return Padding(
+         padding: const EdgeInsets.symmetric(vertical: 12),
+         child: stacked
+diff --git a/lib/pages/player/player_item.dart b/lib/pages/player/player_item.dart
+index f5d5a96..86e323c 100644
+--- a/lib/pages/player/player_item.dart
++++ b/lib/pages/player/player_item.dart
+@@ -1,5 +1,6 @@
+ import 'dart:async';
+ import 'dart:io';
++import 'package:flutter/services.dart';
+ import 'package:kazumi/pages/player/player_item_panel.dart';
+ import 'package:kazumi/pages/player/player_keyboard_shortcuts.dart';
+ import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
+@@ -18,6 +19,7 @@ import 'package:kazumi/services/sync/webdav.dart';
+ import 'package:flutter/gestures.dart';
+ import 'package:kazumi/pages/player/player_controller.dart';
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_mobx/flutter_mobx.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:kazumi/pages/video/video_controller.dart';
+@@ -910,6 +912,56 @@ class _PlayerItemState extends State<PlayerItem>
+     }
+   }
+ 
++  final _playFocus = FocusNode();
++  final _controlsBack = RemotePanelBack();
++
++  bool get _hasControlFocus => widget.keyboardFocus.hasFocus &&
++      !widget.keyboardFocus.hasPrimaryFocus;
++
++  KeyEventResult _remoteKey(KeyEvent event) {
++    final key = event.logicalKey;
++    final visible = playerController.panel.showVideoController;
++    if (visible) showVideoController();
++    if (key == LogicalKeyboardKey.select && event is KeyRepeatEvent) {
++      return KeyEventResult.handled;
++    }
++    if (key == LogicalKeyboardKey.mediaPlayPause) {
++      if (event is KeyDownEvent) playerController.playOrPause();
++    } else if (key == LogicalKeyboardKey.mediaRewind ||
++        (!visible && key == LogicalKeyboardKey.arrowLeft)) {
++      unawaited(handleShortcutRewind());
++    } else if (key == LogicalKeyboardKey.mediaFastForward ||
++        (!visible && key == LogicalKeyboardKey.arrowRight)) {
++      unawaited(handleShortcutForwardUp());
++    } else if (key == LogicalKeyboardKey.contextMenu) {
++      if (event is KeyDownEvent) widget.onToggleSidePanel?.call();
++    } else if (visible && _hasControlFocus) {
++      // Let Material activate the focused button or traverse to its neighbor.
++      return KeyEventResult.ignored;
++    } else {
++      if (key == LogicalKeyboardKey.select && event is KeyDownEvent) {
++        playerController.playOrPause();
++      }
++      if (!visible) showVideoController();
++      _focusPlay();
++    }
++    return KeyEventResult.handled;
++  }
++
++  void _focusPlay() {
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || !remoteActive) return;
++      final surface = widget.keyboardFocus;
++      if ((surface.hasPrimaryFocus ||
++              surface.enclosingScope?.hasPrimaryFocus == true) &&
++          playerController.panel.showVideoController &&
++          _playFocus.parent != null) {
++        _playFocus.requestFocus();
++      }
++    });
++    WidgetsBinding.instance.ensureVisualUpdate();
++  }
++
+   bool get _canHidePlayerPanel =>
+       playerController.panel.canHidePlayerPanel && _playerPanelHolds.isEmpty;
+ 
+@@ -919,6 +971,13 @@ class _PlayerItemState extends State<PlayerItem>
+       _panelVisibilityController.forward();
+     }
+     playerController.panel.showVideoController = true;
++    if (remoteActive) {
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted && playerController.panel.showVideoController) {
++          _controlsBack.open(context, hideVideoController);
++        }
++      });
++    }
+     if (restartHideTimer && _canHidePlayerPanel) {
+       _startHideTimer();
+     }
+@@ -928,6 +987,10 @@ class _PlayerItemState extends State<PlayerItem>
+     if (!_canHidePlayerPanel) {
+       return;
+     }
++    _controlsBack.close();
++    if (remoteActive && _hasControlFocus) {
++      widget.keyboardFocus.requestFocus();
++    }
+     _panelVisibilityController.reverse();
+     _cancelHideTimer();
+     playerController.panel.showVideoController = false;
+@@ -1293,11 +1356,14 @@ class _PlayerItemState extends State<PlayerItem>
+         playerController.playback.positionStream.listen(_emitDanmakusPlayedTo);
+     windowManager.addListener(this);
+     showVideoController();
++    if (remoteActive) _focusPlay();
+   }
+ 
+   @override
+   void dispose() {
+     // The route-scoped PlayerController owns playback disposal.
++    _controlsBack.close();
++    _playFocus.dispose();
+     _fullscreenListener();
+     _playerSizeListener();
+     WidgetsBinding.instance.removeObserver(this);
+@@ -1361,6 +1427,7 @@ class _PlayerItemState extends State<PlayerItem>
+                     PlayerKeyboardShortcuts(
+                       focusScopeNode: widget.keyboardFocus,
+                       actions: keyboardActions,
++                      onRemoteKey: _remoteKey,
+                       longPressActions: keyboardLongPressActions,
+                       isBlocked: () => _openPlayerMenuCount > 0,
+                     ),
+@@ -1485,6 +1552,7 @@ class _PlayerItemState extends State<PlayerItem>
+                             panelVisibilityController:
+                                 _panelVisibilityController,
+                             keyboardFocus: widget.keyboardFocus,
++                            playFocus: _playFocus,
+                             acquirePlayerPanelHold: acquirePlayerPanelHold,
+                             onMenuVisibilityChanged:
+                                 _handlePlayerMenuVisibilityChanged,
+diff --git a/lib/pages/player/player_item_panel.dart b/lib/pages/player/player_item_panel.dart
+index 0d6836f..12d27e2 100644
+--- a/lib/pages/player/player_item_panel.dart
++++ b/lib/pages/player/player_item_panel.dart
+@@ -50,6 +50,7 @@ class PlayerItemPanel extends StatefulWidget {
+     required this.panelVisibilityController,
+     this.onToggleSidePanel,
+     required this.keyboardFocus,
++    this.playFocus,
+     required this.acquirePlayerPanelHold,
+     required this.onMenuVisibilityChanged,
+     required this.handleDanmaku,
+@@ -76,6 +77,7 @@ class PlayerItemPanel extends StatefulWidget {
+   final VoidCallback showSuperResolutionDialog;
+   final AnimationController panelVisibilityController;
+   final FocusNode keyboardFocus;
++  final FocusNode? playFocus;
+   final PlayerPanelHold Function() acquirePlayerPanelHold;
+   final ValueChanged<bool> onMenuVisibilityChanged;
+   final VoidCallback handleDanmaku;
+@@ -739,6 +741,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
+               desktop: isDesktop(),
+             ),
+             playPause: IconButton(
++              focusNode: widget.playFocus,
+               tooltip: playerController.playback.playing ? '暂停' : '播放',
+               onPressed: () => playerController.playOrPause(),
+               icon: PlayPauseIcon(
+diff --git a/lib/pages/player/player_keyboard_shortcuts.dart b/lib/pages/player/player_keyboard_shortcuts.dart
+index bfd8d0a..de36eb1 100644
+--- a/lib/pages/player/player_keyboard_shortcuts.dart
++++ b/lib/pages/player/player_keyboard_shortcuts.dart
+@@ -1,6 +1,7 @@
+ import 'dart:async';
+ 
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter/services.dart';
+ import 'package:kazumi/services/storage/storage.dart';
+ import 'package:kazumi/utils/constants.dart';
+@@ -30,6 +31,7 @@ class PlayerKeyboardShortcuts extends StatefulWidget {
+     required this.actions,
+     this.longPressActions = const <String, PlayerLongPressShortcutActions>{},
+     this.isBlocked,
++    this.onRemoteKey,
+     this.shortcuts,
+   });
+ 
+@@ -37,6 +39,7 @@ class PlayerKeyboardShortcuts extends StatefulWidget {
+   final Map<String, PlayerShortcutAction> actions;
+   final Map<String, PlayerLongPressShortcutActions> longPressActions;
+   final bool Function()? isBlocked;
++  final KeyEventResult Function(KeyEvent)? onRemoteKey;
+   final Map<String, List<String>>? shortcuts;
+ 
+   @override
+@@ -91,6 +94,26 @@ class _PlayerKeyboardShortcutsState extends State<PlayerKeyboardShortcuts> {
+       }
+     }
+ 
++    final key = event.logicalKey;
++    if (remoteActive && widget.onRemoteKey != null && event is! KeyUpEvent) {
++      // Transport keys also work while a sheet, menu or text field owns focus.
++      if (key == LogicalKeyboardKey.mediaPlayPause ||
++          key == LogicalKeyboardKey.mediaFastForward ||
++          key == LogicalKeyboardKey.mediaRewind) {
++        if (ModalRoute.of(context)?.isActive == false) {
++          return KeyEventResult.ignored;
++        }
++        return widget.onRemoteKey!(event);
++      }
++      if (remoteDirections.containsKey(key) ||
++          key == LogicalKeyboardKey.select ||
++          key == LogicalKeyboardKey.contextMenu) {
++        return _shouldHandleShortcut()
++            ? widget.onRemoteKey!(event)
++            : KeyEventResult.ignored;
++      }
++    }
++
+     if (!_shouldHandleShortcut()) {
+       return KeyEventResult.ignored;
+     }
+@@ -139,6 +162,10 @@ class _PlayerKeyboardShortcutsState extends State<PlayerKeyboardShortcuts> {
+     }
+ 
+     final primaryFocus = FocusManager.instance.primaryFocus;
++    if (remoteActive && primaryFocus is FocusScopeNode &&
++        primaryFocus == widget.focusScopeNode.enclosingScope) {
++      return true;
++    }
+     if (primaryFocus == null ||
+         (primaryFocus != widget.focusScopeNode &&
+             !primaryFocus.ancestors.contains(widget.focusScopeNode))) {
+diff --git a/lib/pages/player/player_panel_hold.dart b/lib/pages/player/player_panel_hold.dart
+index 2afb035..185dc48 100644
+--- a/lib/pages/player/player_panel_hold.dart
++++ b/lib/pages/player/player_panel_hold.dart
+@@ -1,4 +1,5 @@
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:kazumi/bean/widget/collect_button.dart';
+ import 'package:kazumi/bean/widget/kazumi_menu.dart';
+ import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+@@ -141,6 +142,9 @@ class PlayerPanelHoldMenuAnchor extends StatefulWidget {
+ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
+   PlayerPanelHold? _hold;
+   bool _isOpen = false;
++  final _back = RemotePanelBack();
++  final _controller = MenuController();
++  FocusNode? _anchor;
+ 
+   @override
+   void dispose() {
+@@ -153,6 +157,8 @@ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
+       return;
+     }
+     _isOpen = true;
++    if (remoteActive) _anchor = FocusManager.instance.primaryFocus;
++    _back.open(context, _controller.close);
+     widget.onVisibilityChanged(true);
+     _hold = widget.acquirePlayerPanelHold();
+   }
+@@ -160,6 +166,12 @@ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
+   void _handleClose() {
+     if (_isOpen) {
+       _isOpen = false;
++      _back.close();
++      final anchor = _anchor;
++      _anchor = null;
++      if (remoteActive && anchor != null && anchor.parent != null) {
++        anchor.requestFocus();
++      }
+       widget.onVisibilityChanged(false);
+     }
+     _hold?.release();
+@@ -170,10 +182,18 @@ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
+   Widget build(BuildContext context) {
+     return KazumiMenuButton(
+       animated: false,
++      controller: _controller,
++      manageRemoteFocus: false,
+       onOpen: _handleOpen,
+       onClose: _handleClose,
+       builder: widget.builder,
+-      menuChildren: widget.menuChildren,
++      menuChildren: [
++        for (final item in widget.menuChildren)
++          if (item == widget.menuChildren.first && remoteActive)
++            RemoteInitialFocus(newScope: true, child: item)
++          else
++            item,
++      ],
+     );
+   }
+ }
+diff --git a/lib/pages/popular/popular_page.dart b/lib/pages/popular/popular_page.dart
+index 0a52e69..919a950 100644
+--- a/lib/pages/popular/popular_page.dart
++++ b/lib/pages/popular/popular_page.dart
+@@ -1,5 +1,6 @@
+ import 'dart:ui';
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_modular/flutter_modular.dart';
+ import 'package:kazumi/bean/widget/bangumi_mirror_error_widget.dart';
+ import 'package:kazumi/bean/widget/kazumi_menu.dart';
+@@ -151,9 +152,9 @@ class _PopularPageState extends State<PopularPage> {
+         ),
+         delegate: SliverChildBuilderDelegate(
+           (BuildContext context, int index) {
+-            return bangumiList.isNotEmpty
+-                ? BangumiCardV(bangumiItem: bangumiList[index])
+-                : null;
++            if (bangumiList.isEmpty) return null;
++            final card = BangumiCardV(bangumiItem: bangumiList[index]);
++            return index == 0 ? RemoteInitialFocus(child: card) : card;
+           },
+           childCount: bangumiList.isNotEmpty ? bangumiList.length : 10,
+         ),
+diff --git a/lib/pages/video/episode_selection_panel.dart b/lib/pages/video/episode_selection_panel.dart
+index 72a0ea7..a65decc 100644
+--- a/lib/pages/video/episode_selection_panel.dart
++++ b/lib/pages/video/episode_selection_panel.dart
+@@ -1,6 +1,7 @@
+ import 'dart:async';
+ 
+ import 'package:flutter/material.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:scrollview_observer/scrollview_observer.dart';
+ 
+ import 'package:kazumi/bean/dialog/dialog_helper.dart';
+@@ -457,7 +458,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
+           final name = _episodeLabel(road, episode);
+           final selected = _visibleRoad == widget.selectedRoad &&
+               episode == widget.selectedEpisode;
+-          return _EpisodeGridTile(
++          final tile = _EpisodeGridTile(
+             key: ValueKey('grid-ep-$_visibleRoad-$episode'),
+             name: name,
+             height: tileHeight,
+@@ -466,6 +467,9 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
+             download: widget.downloads[episodeUrlKey(road.data[episode - 1])],
+             onTap: () => widget.onEpisodeSelected(episode, _visibleRoad),
+           );
++          return index == 0
++              ? RemoteInitialFocus(newScope: true, child: tile)
++              : tile;
+         },
+         childCount: itemCount,
+       ),
+@@ -493,7 +497,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
+         final downloadLabel = _downloadStatusLabel(status, download);
+ 
+         final last = index == itemCount - 1;
+-        return Padding(
++        final tile = Padding(
+           padding: EdgeInsets.only(bottom: last ? 0 : splitListRowGap),
+           child: SplitListOptionRow(
+             key: ValueKey('list-ep-$_visibleRoad-$episode'),
+@@ -514,6 +518,9 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
+             onTap: () => widget.onEpisodeSelected(episode, _visibleRoad),
+           ),
+         );
++        return index == 0
++            ? RemoteInitialFocus(newScope: true, child: tile)
++            : tile;
+       },
+     );
+   }
+diff --git a/lib/pages/video/video_page.dart b/lib/pages/video/video_page.dart
+index aa774e7..34bcc39 100644
+--- a/lib/pages/video/video_page.dart
++++ b/lib/pages/video/video_page.dart
+@@ -2,6 +2,8 @@ import 'dart:async';
+ 
+ import 'package:canvas_danmaku/models/danmaku_content_item.dart';
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:kazumi/remote_focus.dart';
+ import 'package:flutter_mobx/flutter_mobx.dart';
+ import 'package:mobx/mobx.dart' as mobx;
+ import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
+@@ -65,8 +67,7 @@ class _VideoPageState extends State<VideoPage>
+   bool showDebugLog = false;
+   List<String> webviewLogLines = [];
+   StreamSubscription<String>? _logSubscription;
+-  final FocusNode keyboardFocus =
+-      FocusNode(debugLabel: 'Video player shortcut scope');
++  final keyboardFocus = VideoSurfaceFocus();
+ 
+   final _episodePanelKey = GlobalKey<EpisodeSelectionPanelState>();
+   final _sidePanelKey = GlobalKey<VideoSidePanelState>();
+@@ -229,6 +230,8 @@ class _VideoPageState extends State<VideoPage>
+       } catch (_) {}
+     }
+     unawaited(videoPageController.fullscreen.close());
++    _panelBack.close();
++    _retryFocus.dispose();
+     keyboardFocus.dispose();
+     tabController.dispose();
+     TimedShutdownService().cancel();
+@@ -272,6 +275,22 @@ class _VideoPageState extends State<VideoPage>
+     });
+   }
+ 
++  final _panelBack = RemotePanelBack();
++  final _retryFocus = FocusNode();
++
++  KeyEventResult _loadingKey(FocusNode node, KeyEvent event) {
++    if (!remoteActive ||
++        event is! KeyDownEvent ||
++        !node.hasPrimaryFocus ||
++        _retryFocus.parent == null ||
++        !(remoteDirections.containsKey(event.logicalKey) ||
++            event.logicalKey == LogicalKeyboardKey.select)) {
++      return KeyEventResult.ignored;
++    }
++    _retryFocus.requestFocus();
++    return KeyEventResult.handled;
++  }
++
+   void _toggleSidePanel() => _sidePanelKey.currentState?.toggle();
+ 
+   void _closeSidePanel() => _sidePanelKey.currentState?.close();
+@@ -330,6 +349,8 @@ class _VideoPageState extends State<VideoPage>
+                 child: Focus(
+                   focusNode: keyboardFocus,
+                   autofocus: true,
++                  onKeyEvent: _loadingKey,
++                  skipTraversal: remoteActive,
+                   // Cleanup resets loading while the route is still visible.
+                   child: _isExiting
+                       ? const SizedBox.expand()
+@@ -341,9 +362,20 @@ class _VideoPageState extends State<VideoPage>
+                 key: _sidePanelKey,
+                 fullscreen: videoPageController.isFullscreen,
+                 disableAnimations: disableAnimations,
+-                onOpened: _revealCurrentEpisode,
+-                onClosed: keyboardFocus.requestFocus,
+-                child: _buildTabBody(onClose: _closeSidePanel),
++                onOpened: () {
++                  if (remoteActive) {
++                    _panelBack.open(context, _closeSidePanel);
++                  } else {
++                    _revealCurrentEpisode();
++                  }
++                },
++                onClosed: () {
++                  _panelBack.close();
++                  keyboardFocus.requestFocus();
++                },
++                child: remoteActive
++                    ? FocusScope(child: _buildTabBody(onClose: _closeSidePanel))
++                    : _buildTabBody(onClose: _closeSidePanel),
+               ),
+             ),
+           ),
+@@ -416,7 +448,8 @@ class _VideoPageState extends State<VideoPage>
+                   ),
+                 ),
+               ),
+-              Stack(
++              // The loading toolbar sits behind the opaque player.
++              if (playerLoading || !remoteActive) Stack(
+                 children: [
+                   Positioned(
+                     top: 0,
+@@ -435,6 +468,7 @@ class _VideoPageState extends State<VideoPage>
+                               child: dtb.DragToMoveArea(
+                                   child: SizedBox(height: 40))),
+                           IconButton(
++                            focusNode: _retryFocus,
+                             icon: const Icon(Icons.refresh_outlined,
+                                 color: Colors.white),
+                             onPressed: () {
+diff --git a/lib/remote_focus.dart b/lib/remote_focus.dart
+new file mode 100644
+index 0000000..a8a1d5a
+--- /dev/null
++++ b/lib/remote_focus.dart
+@@ -0,0 +1,347 @@
++import 'dart:io';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++bool get remoteActive =>
++    Platform.isAndroid &&
++    FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
++
++final remoteDirections = {
++  LogicalKeyboardKey.arrowUp: TraversalDirection.up,
++  LogicalKeyboardKey.arrowDown: TraversalDirection.down,
++  LogicalKeyboardKey.arrowLeft: TraversalDirection.left,
++  LogicalKeyboardKey.arrowRight: TraversalDirection.right,
++};
++
++bool get _editing {
++  final target = FocusManager.instance.primaryFocus?.context;
++  return target != null &&
++      target.mounted &&
++      (target.widget is EditableText ||
++          target.findAncestorWidgetOfExactType<EditableText>() != null);
++}
++
++/// Mark an existing control without adding another traversal stop.
++class RemoteInitialFocus extends StatelessWidget {
++  const RemoteInitialFocus({
++    super.key,
++    required this.child,
++    this.newScope = false,
++  });
++
++  final bool newScope;
++
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) {
++    if (!Platform.isAndroid) return child;
++    return Focus(
++      canRequestFocus: false,
++      child: Builder(
++        builder: (context) {
++          final group = Focus.of(context, createDependency: false);
++          WidgetsBinding.instance.addPostFrameCallback((_) {
++            if (!context.mounted || !remoteActive) return;
++            final scope = group.enclosingScope;
++            if (scope == null || scope.focusedChild != null) return;
++            if (!scope.hasPrimaryFocus &&
++                (!newScope ||
++                    _editing ||
++                    ModalRoute.isCurrentOf(context) == false)) {
++              return;
++            }
++            final first = group.traversalDescendants.firstOrNull;
++            if (first != null) scope.autofocus(first);
++          });
++          return child;
++        },
++      ),
++    );
++  }
++}
++
++/// Takes focus once when a menu opened with the remote shows this entry.
++class RemoteMenuEntry extends StatefulWidget {
++  const RemoteMenuEntry({super.key, required this.opener, required this.child});
++
++  /// The control that opened the menu; null when it was not the remote.
++  final FocusNode? Function() opener;
++  final Widget child;
++
++  @override
++  State<RemoteMenuEntry> createState() => _RemoteMenuEntryState();
++}
++
++class _RemoteMenuEntryState extends State<RemoteMenuEntry> {
++  final _group = FocusNode(canRequestFocus: false, skipTraversal: true);
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || !remoteActive || widget.opener() == null) return;
++      _group.traversalDescendants.firstOrNull?.requestFocus();
++    });
++    WidgetsBinding.instance.ensureVisualUpdate();
++  }
++
++  @override
++  void dispose() {
++    _group.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) =>
++      Focus(focusNode: _group, child: widget.child);
++}
++
++class RemoteFocusOverlay extends StatefulWidget {
++  const RemoteFocusOverlay({super.key, required this.child});
++
++  final Widget child;
++
++  @override
++  State<RemoteFocusOverlay> createState() => _RemoteFocusOverlayState();
++}
++
++class _RemoteFocusOverlayState extends State<RemoteFocusOverlay> {
++  final _bounds = ValueNotifier<Rect?>(null);
++  final _manager = FocusManager.instance;
++  bool _pending = false;
++  bool _reveal = false;
++
++  @override
++  void initState() {
++    super.initState();
++    // This build is for a TV: there is no touch, and focus must show at once.
++    _manager.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
++    _manager
++      ..addListener(_changed)
++      ..addHighlightModeListener(_modeChanged)
++      ..addEarlyKeyEventHandler(_key);
++    _changed();
++  }
++
++  @override
++  void dispose() {
++    _manager
++      ..removeListener(_changed)
++      ..removeHighlightModeListener(_modeChanged)
++      ..removeEarlyKeyEventHandler(_key);
++    _bounds.dispose();
++    super.dispose();
++  }
++
++  void _modeChanged(FocusHighlightMode mode) => _changed();
++
++  void _changed() {
++    _reveal = true;
++    _observeFrame();
++    WidgetsBinding.instance.ensureVisualUpdate();
++  }
++
++  // Observe frames already produced by scrolling, transitions and layout.
++  // A post-frame callback doesn't request a frame. Only changed bounds repaint.
++  void _observeFrame() {
++    if (_pending) return;
++    _pending = true;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) return;
++      _pending = false;
++      final node = _manager.primaryFocus;
++      if (remoteActive && node is FocusScopeNode) _prefer(node);
++      final target = node?.context;
++      _bounds.value = _focusRect(node, target);
++      // A control may start a transition at zero size.
++      if (remoteActive &&
++          node != null &&
++          node is! FocusScopeNode &&
++          node is! VideoSurfaceFocus) {
++        _observeFrame();
++      }
++      if (_bounds.value == null || target == null) return;
++      if (_reveal) {
++        final scroll = Scrollable.maybeOf(target);
++        if (scroll?.position.isScrollingNotifier.value == true) return;
++        _reveal = false;
++        if (scroll == null) return;
++        final box = scroll.context.findRenderObject();
++        if (box is RenderBox && box.hasSize) {
++          final viewport = box.localToGlobal(Offset.zero) & box.size;
++          final rect = _bounds.value!;
++          if (!viewport.contains(rect.topLeft) ||
++              !viewport.contains(rect.bottomRight - const Offset(0.5, 0.5))) {
++            scroll.position.ensureVisible(
++              target.findRenderObject()!,
++              alignment: 0.5,
++              duration: const Duration(milliseconds: 160),
++            );
++          }
++        }
++      }
++    });
++  }
++
++  Rect? _focusRect(FocusNode? node, BuildContext? target) {
++    if (!remoteActive ||
++        node == null ||
++        node is FocusScopeNode ||
++        node.parent == null ||
++        node is VideoSurfaceFocus ||
++        target == null ||
++        !target.mounted) {
++      return null;
++    }
++    final box = target.findRenderObject();
++    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
++    final rect = node.rect;
++    return rect.isFinite && !rect.isEmpty ? rect : null;
++  }
++
++  bool _insideRadioGroup(BuildContext target) {
++    // Exact runtime type lookups would miss RadioGroup<bool>, etc.
++    var found = false;
++    target.visitAncestorElements((element) {
++      found = element.widget is RadioGroup;
++      return !found;
++    });
++    return found;
++  }
++
++  // A route can acquire focus after its children finish building.
++  bool _prefer(FocusScopeNode scope) {
++    for (final item in scope.traversalDescendants) {
++      if (item.enclosingScope == scope &&
++          item.context?.findAncestorWidgetOfExactType<RemoteInitialFocus>() !=
++              null) {
++        item.requestFocus();
++        return true;
++      }
++    }
++    return false;
++  }
++
++  KeyEventResult _key(KeyEvent event) {
++    if (!remoteActive || event is KeyUpEvent) return KeyEventResult.ignored;
++    final node = _manager.primaryFocus;
++    final target = node?.context;
++    final direction = remoteDirections[event.logicalKey];
++    final select = event.logicalKey == LogicalKeyboardKey.select;
++    if (node == null || target == null || (direction == null && !select)) {
++      return KeyEventResult.ignored;
++    }
++    // Android may start in touch mode. Consume the wake-up key so it
++    // can't also activate or traverse away from the preferred control.
++    if (node is FocusScopeNode) {
++      if (_prefer(node)) return KeyEventResult.handled;
++    } else if (_editing) {
++      if (!node.focusInDirection(direction ?? TraversalDirection.down)) {
++        node.unfocus();
++      }
++      return KeyEventResult.handled;
++    } else if (direction != null && _insideRadioGroup(target)) {
++      // Bypass RadioGroup's wrap-and-select shortcuts, including at edges.
++      node.focusInDirection(direction);
++      return KeyEventResult.handled;
++    }
++    return KeyEventResult.ignored;
++  }
++
++  @override
++  Widget build(BuildContext context) => Stack(
++    fit: StackFit.expand,
++    children: [
++      widget.child,
++      IgnorePointer(
++        child: RepaintBoundary(
++          child: CustomPaint(
++            painter: _Ring(_bounds, Theme.of(context).colorScheme.primary),
++          ),
++        ),
++      ),
++    ],
++  );
++}
++
++class _Ring extends CustomPainter {
++  _Ring(this.bounds, this.color) : super(repaint: bounds);
++
++  final ValueNotifier<Rect?> bounds;
++  final Color color;
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final rect = bounds.value;
++    if (rect == null ||
++        (rect.width >= size.width - 2 && rect.height >= size.height - 2)) {
++      return;
++    }
++    final visible = rect.inflate(2).intersect((Offset.zero & size).deflate(3));
++    if (visible.isEmpty) return;
++    final ring = RRect.fromRectAndRadius(visible, const Radius.circular(12));
++    final stroke = Paint()
++      ..style = PaintingStyle.stroke
++      ..strokeWidth = 5
++      ..color = ThemeData.estimateBrightnessForColor(color) == Brightness.dark
++          ? Colors.white
++          : Colors.black;
++    canvas.drawRRect(ring, stroke);
++    canvas.drawRRect(
++      ring,
++      stroke
++        ..strokeWidth = 3
++        ..color = color,
++    );
++  }
++
++  @override
++  bool shouldRepaint(_Ring oldDelegate) => oldDelegate.color != color;
++}
++
++/// Receives shortcuts when no individual video control has focus.
++class VideoSurfaceFocus extends FocusNode {
++  VideoSurfaceFocus() : super(debugLabel: 'Video player shortcut scope');
++}
++
++/// Keep system Back in sync with transient panels on the current route.
++class RemotePanelBack {
++  LocalHistoryEntry? _entry;
++
++  /// Open panels, newest last. The home shell handles Back itself and would
++  /// otherwise ask to quit while a menu is open.
++  static final _open = <RemotePanelBack>[];
++
++  static bool closeTop() {
++    if (_open.isEmpty) return false;
++    _open.last._entry?.remove();
++    return true;
++  }
++
++  void open(BuildContext context, VoidCallback dismiss) {
++    if (!remoteActive || _entry != null) return;
++    final route = ModalRoute.of(context);
++    if (route == null) return;
++    final entry = LocalHistoryEntry(
++      impliesAppBarDismissal: false,
++      onRemove: () {
++        _open.remove(this);
++        if (_entry == null) return;
++        _entry = null;
++        if (context.mounted) dismiss();
++      },
++    );
++    _entry = entry;
++    _open.add(this);
++    route.addLocalHistoryEntry(entry);
++  }
++
++  void close() {
++    final entry = _entry;
++    _entry = null;
++    _open.remove(this);
++    entry?.remove();
++  }
++}
+diff --git a/lib/request/config/api_endpoints.dart b/lib/request/config/api_endpoints.dart
+index ea12c07..af3a549 100644
+--- a/lib/request/config/api_endpoints.dart
++++ b/lib/request/config/api_endpoints.dart
+@@ -35,8 +35,9 @@ class ApiEndpoints {
+   static const String bangumiMirrorDomain = 'https://api.kazumi.fyi';
+ 
+   /// Kazumi 镜像后端应用更新
++  /// TV build: official releases have no 32-bit package, so use our own.
+   static const String latestAppMirror =
+-      '$bangumiMirrorDomain/kazumi/v1/app/latest';
++      'https://api.github.com/repos/BoxuanXia/Kazumi-TV32/releases/latest';
+ 
+   /// 弹弹官网
+   static const String dandanIndex = 'https://www.dandanplay.com/';
